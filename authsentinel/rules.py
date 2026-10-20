@@ -191,3 +191,75 @@ class UnusualHourRule(Rule):
         return None
 
 
+class NewUserRule(Rule):
+    """
+    Détecte la création d'un nouveau compte utilisateur sur la machine.
+
+    Toute création de compte est traitée comme suspecte par défaut :
+    c'est une action rare et sensible, souvent utilisée par un attaquant
+    pour garder une porte d'entrée (backdoor). Pas de fenêtre glissante,
+    pas de baseline : chaque événement `new_user` déclenche une alerte.
+    """
+
+    def check(self, event: AuthEvent) -> Optional[Alert]:
+        # Cette règle ne s'intéresse qu'aux créations de comptes
+        if event.event_type != "new_user":
+            return None
+
+        return Alert(
+            severity="HIGH",
+            rule_name="New User",
+            message=f"Nouveau compte utilisateur cree: {event.user}",
+            timestamp=event.timestamp,
+            source_event=event,
+        )
+
+
+class SuFailedRule(Rule):
+    """
+    Détecte les tentatives répétées de `su` échouées par le même utilisateur :
+    déclenche une alerte si `max_attempts` échecs proviennent du même user
+    (celui qui tente le su) en moins de `window_seconds` secondes.
+
+    Même mécanique que BruteForceRule (fenêtre glissante), mais comptée
+    par utilisateur au lieu de par IP, car un su est une action locale
+    sans IP associée.
+    """
+
+    def __init__(self, max_attempts: int = 3, window_seconds: int = 60):
+        self.max_attempts = max_attempts
+        self.window_seconds = window_seconds
+        # Historique des échecs par user : { "wahab": [timestamp1, timestamp2, ...] }
+        self._failed_attempts_by_user: dict[str, list[datetime]] = {}
+
+    def check(self, event: AuthEvent) -> Optional[Alert]:
+        # Cette règle ne s'intéresse qu'aux échecs de su
+        if event.event_type != "failed_su":
+            return None
+
+        user = event.user
+        if user is None:
+            return None  # pas d'utilisateur exploitable, on ignore
+
+        # Récupère l'historique existant pour ce user (liste vide si nouveau)
+        history = self._failed_attempts_by_user.setdefault(user, [])
+        history.append(event.timestamp)
+
+        # Nettoie l'historique : ne garde que les tentatives dans la fenêtre de temps
+        cutoff = event.timestamp.timestamp() - self.window_seconds
+        history[:] = [ts for ts in history if ts.timestamp() >= cutoff]
+
+        # Vérifie si le seuil est dépassé
+        if len(history) >= self.max_attempts:
+            return Alert(
+                severity="MEDIUM",
+                rule_name="Failed SU",
+                message=(
+                    f"{len(history)} tentatives su echouees "
+                    f"par {user} en moins de {self.window_seconds}s"
+                ),
+                timestamp=event.timestamp,
+                source_event=event,
+            )
+
+        return None
