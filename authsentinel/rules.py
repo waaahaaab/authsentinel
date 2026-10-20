@@ -83,3 +83,111 @@ class BruteForceRule(Rule):
             )
 
         return None
+
+
+class NewIPRule(Rule):
+    """
+    Détecte une connexion SSH réussie depuis une IP jamais vue auparavant.
+
+    On ne surveille QUE les connexions réussies (accepted_password) :
+    les échecs depuis des IPs inconnues sont trop fréquents (bots, scanners)
+    et généreraient un nombre ingérable de fausses alertes.
+    """
+
+    def __init__(self):
+        self._known_ips: set[str] = set()
+
+    def check(self, event: AuthEvent) -> Optional[Alert]:
+        if event.event_type != "accepted_password":
+            return None
+
+        ip = event.ip
+        if ip is None:
+            return None
+
+        # Première fois qu'on voit cette IP ?
+        if ip not in self._known_ips:
+            self._known_ips.add(ip)
+            return Alert(
+                severity="MEDIUM",
+                rule_name="New IP",
+                message=(
+                    f"Connexion reussie depuis une IP jamais vue: {ip} "
+                    f"(user: {event.user})"
+                ),
+                timestamp=event.timestamp,
+                source_event=event,
+            )
+
+        return None
+
+
+class UnusualHourRule(Rule):
+    """
+    Détecte une connexion réussie à une heure statistiquement inhabituelle,
+    en comparant l'heure de connexion à la moyenne et l'écart-type des
+    connexions déjà observées (Z-score).
+
+    Un Z-score élevé signifie "cette heure est loin de la moyenne habituelle".
+    Ex: si tu te connectes toujours vers 9h-18h, une connexion à 3h du matin
+    aura un Z-score élevé.
+    """
+
+    def __init__(self, z_threshold: float = 2.5, min_samples: int = 5):
+        self.z_threshold = z_threshold
+        self.min_samples = min_samples
+        # Historique des heures de connexion, en "heure decimale"
+        # ex: 14h30 -> 14.5
+        self._hours_history: list[float] = []
+
+    @staticmethod
+    def _to_decimal_hour(dt: datetime) -> float:
+        """Convertit un datetime en heure decimale, ex: 14h30 -> 14.5"""
+        return dt.hour + dt.minute / 60
+
+    def check(self, event: AuthEvent) -> Optional[Alert]:
+        if event.event_type != "accepted_password":
+            return None
+
+        current_hour = self._to_decimal_hour(event.timestamp)
+
+        # Pas assez de données pour établir une baseline fiable :
+        # on enregistre l'heure mais on ne peut pas encore juger
+        if len(self._hours_history) < self.min_samples:
+            self._hours_history.append(current_hour)
+            return None
+
+        # Calcul de la moyenne
+        mean = sum(self._hours_history) / len(self._hours_history)
+
+        # Calcul de l'ecart-type (mesure de dispersion autour de la moyenne)
+        variance = sum((h - mean) ** 2 for h in self._hours_history) / len(self._hours_history)
+        std_dev = variance ** 0.5
+
+        # Historique enregistré APRES le calcul, pour ne pas biaiser
+        # le jugement de l'evenement actuel avec lui-meme
+        self._hours_history.append(current_hour)
+
+        if std_dev == 0:
+            # Toutes les connexions passees etaient exactement a la meme heure :
+            # on ne peut pas diviser par zero, on considere qu'il n'y a pas
+            # assez de variation pour juger
+            return None
+
+        z_score = abs(current_hour - mean) / std_dev
+
+        if z_score > self.z_threshold:
+            return Alert(
+                severity="HIGH",
+                rule_name="Unusual Hour",
+                message=(
+                    f"Connexion a une heure inhabituelle: {current_hour:.1f}h "
+                    f"(moyenne habituelle: {mean:.1f}h, Z-score: {z_score:.2f})"
+                ),
+                timestamp=event.timestamp,
+                source_event=event,
+            )
+
+        return None
+
+
