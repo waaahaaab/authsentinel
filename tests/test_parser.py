@@ -181,3 +181,24 @@ def test_ligne_bruit_server_listening():
 def test_ligne_vide():
     assert parse_line("") is None
     assert parse_line("   ") is None
+
+
+# --- 7. Format OpenSSH "invalid user" (Jour 1.8) ---
+
+def test_failed_password_invalid_user():
+    # Format OpenSSH quand le user n'existe pas : "for invalid user X"
+    # (la majorité des vraies attaques brute force vise des users inexistants)
+    line = "2026-10-22T19:21:50.983751+01:00 WAHAB sshd-session[22149]: Failed password for invalid user fauxuser from 127.0.0.1 port 43156 ssh2"
+    event = parse_line(line)
+    assert event.event_type == "failed_password"
+    assert event.user == "fauxuser"
+    assert event.ip == "127.0.0.1"
+
+
+def test_failed_password_user_valide_toujours_ok():
+    # Régression : le format classique (user existant) doit continuer de marcher
+    line = "2026-08-05T21:12:53.922295+01:00 WAHAB sshd-session[31772]: Failed password for wahab from 127.0.0.1 port 34612 ssh2"
+    event = parse_line(line)
+    assert event.event_type == "failed_password"
+    assert event.user == "wahab"
+    assert event.ip == "127.0.0.1"

@@ -33,7 +33,7 @@ RE_TIMESTAMP = re.compile(r'^(\S+)\s+\S+\s+(.*)$')
 # (.*) (2e groupe)  = le reste de la ligne (process[PID]: message...)
 
 RE_FAILED_PASSWORD = re.compile(
-    r'sshd(?:-session)?\[\d+\]: Failed password for (\S+) from (\S+)'
+    r'sshd(?:-session)?\[\d+\]: Failed password for (?:invalid user )?(\S+) from (\S+)'
 )
 RE_ACCEPTED_PASSWORD = re.compile(
     r'sshd(?:-session)?\[\d+\]: Accepted password for (\S+) from (\S+)'
